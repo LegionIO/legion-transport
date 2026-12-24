@@ -45,6 +45,7 @@ module Legion
         options = options.merge(kwargs) unless kwargs.empty?
         prepare_declaration(name: exchange, options: options, tenant_id: options[:tenant_id])
         super(channel, @type, @declaration_name, @declaration_options)
+        Legion::Transport::Connection::Recovery.retain_declaration(channel: channel, exchange: @declaration_name)
         self.class.instance_cache.value[@cache_key] = self
       rescue Legion::Transport::CONNECTOR::PreconditionFailed, Legion::Transport::CONNECTOR::ChannelAlreadyClosed => e
         handle_exception(e, level: :warn, handled: false, operation: 'transport.exchange.initialize',

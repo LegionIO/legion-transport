@@ -253,6 +253,13 @@ RSpec.describe 'Queue passive declares (credential scoping)' do
       allow(session_double).to receive(:open?).and_return(true)
       allow(Legion::Transport::Connection).to receive(:session).and_return(session_double)
       allow(instance).to receive(:safely_close_channel)
+      unless Legion::Transport::Connection.lite_mode?
+        registry = double('registry', record_exchange_with: nil, record_queue_with: nil, record_queue_binding_with: nil)
+        allow(session_double).to receive(:topology_registry).and_return(registry)
+        allow(channel_double).to receive(:connection).and_return(session_double)
+        allow(channel_double).to receive(:queue_bind_without_recording_topology).and_return(true)
+        allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session_double).and_return(double('owner'))
+      end
     end
 
     context 'when credential scoping is disabled' do

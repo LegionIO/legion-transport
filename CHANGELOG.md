@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.4.33] - 2026-12-24
+
+### Fixed
+- Keep queue, exchange and dead-letter registrations on the receiving session through worker cleanup, consumer cancellation and automatic or forced recovery.
+- Serialize shared declarations using the channel's existing synchronization and preserve publisher isolation.
+
 ## [1.4.32] - 2026-10-30
 
 ### Added
