@@ -9,6 +9,51 @@ module Legion
       # Keep the original channels: actors retain queues, consumers and channel references.
       # Capture before teardown; restore only after the old transport and workers stop.
       class Recovery
+        # Use the same per-session monitor Bunny uses to register channels.
+        # A registry binding compares its endpoints and key, never its channel.
+        # Reopen a retired declaration owner so existing records still point at it.
+        def self.binding_channel(session:, **)
+          raise IOError, 'subscription session unavailable' unless session&.open?
+
+          session.instance_variable_get(:@channel_mutex).synchronize do
+            owner = session.instance_variable_get(:@legion_binding_channel)
+            return session.instance_variable_set(:@legion_binding_channel, session.create_channel) unless owner
+            return owner if owner.open?
+
+            channels = session.instance_variable_get(:@channels)
+            raise IOError, 'subscription channel recovering' if channels[owner.number].equal?(owner)
+
+            number = session.next_channel_id
+            raise IOError, 'subscription channel limit exhausted' if number.negative?
+
+            owner.id = number
+            owner.send(:reset_continuations)
+            owner.open
+            owner
+          end
+        end
+
+        # A later declaration on a short-lived thread overwrites Bunny's
+        # registry entry. Keep only an existing owner for the exact resource.
+        def self.retain_declaration(channel:, queue: nil, exchange: nil, **)
+          return unless channel.respond_to?(:connection)
+
+          session = channel.connection
+          return unless session.respond_to?(:topology_registry)
+
+          owner = session.instance_variable_get(:@legion_binding_channel)
+          return unless owner && !owner.equal?(channel)
+
+          registry = session.topology_registry
+          if queue
+            saved = owner.queues[queue]
+            registry.record_queue(saved) if saved && registry.queues[queue]&.channel.equal?(channel)
+          else
+            saved = owner.exchanges[exchange]
+            registry.record_exchange(saved) if saved && registry.exchanges[exchange]&.channel.equal?(channel)
+          end
+        end
+
         def self.capture(sessions:, excluded_channels: [], timeout: Legion::Transport::Connection::SHUTDOWN_TIMEOUT, **)
           Timeout.timeout(timeout) do
             new(sessions: sessions.compact.uniq, excluded_channels: excluded_channels)
@@ -53,9 +98,12 @@ module Legion
           # Network recovery closes channels without unregistering them. Explicit
           # Channel#close unregisters them, so retained closed channels still need recovery.
           channels = session.instance_variable_get(:@channel_mutex).synchronize do
-            session.instance_variable_get(:@channels).values.reject do |channel|
-              channel.number.zero? || @excluded_channels.include?(channel)
-            end
+            registered = session.instance_variable_get(:@channels).values
+            # A channel error can retire the topology owner before a pending
+            # activation gets to reopen it. Never restore a cancelled consumer.
+            owner = session.instance_variable_get(:@legion_binding_channel)
+            registered << owner if owner && owner.connection.equal?(session) && !registered.include?(owner)
+            registered.reject { |channel| channel.number.zero? || @excluded_channels.include?(channel) }
           end
           return if channels.empty?
 
@@ -79,26 +127,30 @@ module Legion
 
         def capture_registry(state:, registry:, queues:, exchanges:, **)
           queues_by_name = queues.group_by(&:name)
-          exchanges_by_name = exchanges.to_h { |exchange| [exchange.name, exchange] }
+          exchanges_by_name = exchanges.group_by(&:name)
+          # Low-level declarations such as a dead-letter queue may have no
+          # matching wrapper. Ignore passive inspection objects on other channels.
           registry.filtered_queues.each do |record|
             objects = queues_by_name[record.name] || []
-            options = if objects.empty?
+            declaration = objects.find { |object| object.channel.equal?(record.channel) }
+            options = if declaration.nil?
                         { durable: record.durable, exclusive: record.exclusive, auto_delete: record.auto_delete, arguments: record.arguments }
                       else
-                        objects.first.options.dup
+                        declaration.options.dup
                       end
             state[:queues] << { name: record.name, server_named: record.server_named?, options: options, objects: objects,
-                                channel: recovery_channel(state: state, channel: objects.first&.channel || record.channel) }
+                                channel: recovery_channel(state: state, channel: record.channel) }
           end
           registry.filtered_exchanges.reject(&:predeclared?).each do |record|
-            object = exchanges_by_name[record.name]
+            objects = exchanges_by_name[record.name] || []
+            object = objects.find { |candidate| candidate.channel.equal?(record.channel) }
             options = if object
                         object.instance_variable_get(:@options).dup
                       else
                         { durable: record.durable, auto_delete: record.auto_delete, arguments: record.arguments }
                       end
             state[:exchanges] << { name: record.name, type: record.type, options: options,
-                                   channel: recovery_channel(state: state, channel: object&.channel || record.channel) }
+                                   channel: recovery_channel(state: state, channel: record.channel) }
           end
           capture_registry_bindings(state: state, registry: registry)
         end
@@ -175,6 +227,7 @@ module Legion
           number = session.next_channel_id
           raise IOError, 'replacement session channel limit exhausted' if number.negative?
 
+          declaration_owner = channel.connection.instance_variable_get(:@legion_binding_channel).equal?(channel)
           pool = channel.work_pool
           channel.instance_variable_set(:@connection, session)
           channel.instance_variable_set(:@logger, session.logger)
@@ -189,6 +242,7 @@ module Legion
           channel.recover_prefetch_setting
           channel.recover_confirm_mode
           channel.recover_tx_mode
+          session.instance_variable_set(:@legion_binding_channel, channel) if declaration_owner
         end
 
         def restore_topology(active:, **)
@@ -231,7 +285,9 @@ module Legion
             object.channel.deregister_queue(object)
             object.instance_variable_set(:@name, name)
             object.channel.register_queue(object)
-            object.channel.record_queue(object) if object.channel.respond_to?(:record_queue)
+            # Only the declaration owner belongs in the session registry.
+            # A disposable consumer can be cancelled before automatic recovery.
+            object.channel.record_queue(object) if object.channel.equal?(queue[:channel]) && object.channel.respond_to?(:record_queue)
           end
           name
         end
