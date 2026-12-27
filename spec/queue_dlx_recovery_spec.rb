@@ -16,6 +16,13 @@ RSpec.describe 'Required queue DLX declarations' do
   before do
     allow(Legion::Transport::Connection).to receive(:session).and_return(mock_session)
     allow(queue_instance).to receive(:credential_scoping_enabled?).and_return(false)
+    unless Legion::Transport::Connection.lite_mode?
+      registry = double('registry', record_exchange_with: nil, record_queue_with: nil, record_queue_binding_with: nil)
+      allow(mock_session).to receive(:topology_registry).and_return(registry)
+      allow(mock_channel).to receive(:connection).and_return(mock_session)
+      allow(mock_channel).to receive(:queue_bind_without_recording_topology).and_return(true)
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: mock_session).and_return(double('owner'))
+    end
   end
 
   it 'preserves the declaration failure when closing its temporary channel also fails' do
@@ -57,7 +64,7 @@ RSpec.describe 'Required queue DLX declarations' do
   it 'does not declare a source queue after its dead-letter binding fails', :rabbitmq do
     source_channel = instance_double('Bunny::Channel', connection: mock_session)
     binding_error = IOError.new('binding refused')
-    allow(mock_channel).to receive(:queue_bind).and_raise(binding_error)
+    allow(mock_channel).to receive(:queue_bind_without_recording_topology).and_raise(binding_error)
     expect(source_channel).not_to receive(:queue_declare)
 
     expect do

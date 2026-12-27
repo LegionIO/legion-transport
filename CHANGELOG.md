@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.4.33] - 2026-12-24
+
+### Fixed
+- Keep queue, exchange and dead-letter registrations on the receiving session through worker cleanup, consumer cancellation and automatic or forced recovery.
+- Serialize shared declarations using the channel's existing synchronization and preserve publisher isolation.
+
+### Changed
+- Remove execution attempt IDs and ownership tokens from canonical task metadata. Task persistence uses one ordinary model action per message with prefetch one, without an execution outbox.
+- Default connection and channel-pool prefetch to one while preserving explicit configuration overrides.
+
 ## [1.4.32] - 2026-10-30
 
 ### Added
@@ -22,8 +32,6 @@
 
 ### Changed
 - Require generic `legion-settings >= 1.4.5`; register Transport defaults at startup, never during policy reads, and document local publication policy versus stable wire identities and lite-mode durability limits.
-- Remove execution attempt IDs and ownership tokens from canonical task metadata. Task persistence uses one ordinary model action per message with prefetch one, without an execution outbox.
-- Default connection and channel-pool prefetch to one while preserving explicit configuration overrides.
 
 ## [1.4.31] - 2026-10-29
 

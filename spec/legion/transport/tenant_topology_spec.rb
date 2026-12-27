@@ -269,7 +269,7 @@ RSpec.describe Legion::Transport::TenantTopology do
     let(:dlx_channel) do
       instance_double('Bunny::Channel', open?: true, close: nil,
                                         exchange_declare_without_recording_topology: nil,
-                                        queue_declare_without_recording_topology: nil, queue_bind: nil)
+                                        queue_declare_without_recording_topology: nil, queue_bind_without_recording_topology: true)
     end
     let(:session) { instance_double('Bunny::Session', open?: true, create_channel: dlx_channel) }
 
@@ -277,6 +277,10 @@ RSpec.describe Legion::Transport::TenantTopology do
       Legion::Settings[:transport][:tenant_topology][:enabled] = true
       allow(described_class).to receive(:current_tenant_id).and_return('alpha')
       allow(channel).to receive(:connection).and_return(session)
+      allow(dlx_channel).to receive(:connection).and_return(session)
+      registry = double('registry', record_exchange_with: nil, record_queue_with: nil, record_queue_binding_with: nil)
+      allow(session).to receive(:topology_registry).and_return(registry)
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session).and_return(double('owner'))
       allow(channel).to receive(:queue_declare) { |name, _options| Struct.new(:queue).new(name) }
       allow(Legion::Transport::Connection).to receive(:channel).and_return(channel)
       Legion::Transport::Exchange.clear_cache
@@ -313,7 +317,7 @@ RSpec.describe Legion::Transport::TenantTopology do
       expect(channel).to have_received(:queue_declare).with('t.alpha.task.update', hash_including(
                                                                                      arguments: hash_including('x-dead-letter-exchange': 't.alpha.task.dlx')
                                                                                    ))
-      expect(dlx_channel).to have_received(:queue_bind).with('t.alpha.task.dlx.queue', 't.alpha.task.dlx', routing_key: '#')
+      expect(dlx_channel).to have_received(:queue_bind_without_recording_topology).with('t.alpha.task.dlx.queue', 't.alpha.task.dlx', routing_key: '#')
     end
 
     it 'does not double-prefix bindings given an exchange instance or already-resolved name' do
@@ -339,7 +343,7 @@ RSpec.describe Legion::Transport::TenantTopology do
       queue.bind('task')
       expect(exchange.name).to eq('task')
       expect(queue.name).to eq('t.alpha.task.update')
-      expect(dlx_channel).to have_received(:queue_bind).with('task.dlx.queue', 'task.dlx', routing_key: '#')
+      expect(dlx_channel).to have_received(:queue_bind_without_recording_topology).with('task.dlx.queue', 'task.dlx', routing_key: '#')
       expect(channel).to have_received(:queue_bind).with(queue.name, 'task', {})
     end
 

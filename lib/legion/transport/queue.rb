@@ -29,6 +29,7 @@ module Legion
         end
         ensure_dlx(merged_options: merged)
         result = super(channel, name, merged)
+        Legion::Transport::Connection::Recovery.retain_declaration(channel: channel, queue: name)
         Legion::Transport::TenantMigration.register_queue(tenant_id: @tenant_id, name: @queue_name_arg,
                                                           options: merged, source_dlx: dlx_name)
         result
@@ -37,6 +38,19 @@ module Legion
                          detail: 'Declaration failed; existing queue and messages were preserved. Reconcile broker options explicitly.')
         safely_close_channel(@channel) unless @explicit_channel
         raise
+      end
+
+      def with_binding_queue(session: channel.connection, **)
+        return yield(self) if Legion::Transport::Connection.lite_mode? || passive? || options.values_at(:passive, :no_declare, :exclusive).any?
+
+        Legion::Transport::Connection.with_binding_channel(session: session) do |owner|
+          declaration = owner.equal?(channel) ? self : self.class.new(channel: owner, tenant_id: tenant_id)
+          unless declaration.channel.equal?(owner) && declaration.name == name && declaration.tenant_id == tenant_id
+            raise IOError, 'subscription declaration ownership changed'
+          end
+
+          yield(declaration)
+        end
       end
 
       def bind(exchange, options = {})
@@ -134,10 +148,23 @@ module Legion
       end
 
       def declare_dlx(dlx_name, dlx_channel)
+        name = "#{dlx_name}.queue"
+        arguments = { 'x-queue-type' => 'classic' }
         dlx_channel.exchange_declare_without_recording_topology(dlx_name, 'fanout', durable: true, auto_delete: false)
-        dlx_channel.queue_declare_without_recording_topology("#{dlx_name}.queue", durable: true, auto_delete: false,
-                                                                                  arguments: { 'x-queue-type': 'classic' })
-        dlx_channel.queue_bind("#{dlx_name}.queue", dlx_name, routing_key: '#')
+        dlx_channel.queue_declare_without_recording_topology(name, durable: true, auto_delete: false, arguments: arguments)
+        return dlx_channel.queue_bind(name, dlx_name, routing_key: '#') if Legion::Transport::Connection.lite_mode?
+
+        # The provisioning channel closes immediately. Record the complete,
+        # successful declaration together on an owner that can replay it.
+        result = dlx_channel.queue_bind_without_recording_topology(name, dlx_name, routing_key: '#')
+        raise IOError, 'dead-letter binding not confirmed' unless result
+
+        owner = Legion::Transport::Connection::Recovery.binding_channel(session: dlx_channel.connection)
+        registry = dlx_channel.connection.topology_registry
+        registry.record_exchange_with(owner, dlx_name, 'fanout', true, false, nil)
+        registry.record_queue_with(owner, name, false, true, false, false, arguments)
+        registry.record_queue_binding_with(owner, dlx_name, name, '#', nil)
+        result
       end
 
       def queue_name

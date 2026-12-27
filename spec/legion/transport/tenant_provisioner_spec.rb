@@ -22,6 +22,19 @@ RSpec.describe Legion::Transport::TenantProvisioner do
   end
 
   describe '.provision' do
+    let(:bind_method) { Legion::Transport::Connection.lite_mode? ? :queue_bind : :queue_bind_without_recording_topology }
+    let(:owner) { double('declaration channel') }
+    let(:registry) { double('registry', record_exchange_with: nil, record_queue_with: nil, record_queue_binding_with: nil) }
+
+    before do
+      next if Legion::Transport::Connection.lite_mode?
+
+      session = double('session', topology_registry: registry)
+      allow(channel).to receive(:connection).and_return(session)
+      allow(channel).to receive(:queue_bind_without_recording_topology).and_return(true)
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session).and_return(owner)
+    end
+
     it 'provisions the same exchange and DLX used by built-in task producers and consumers', :rabbitmq do
       allow(channel).to receive(:register_exchange)
       allow(channel).to receive(:record_exchange)
@@ -39,14 +52,15 @@ RSpec.describe Legion::Transport::TenantProvisioner do
       expect(dlx).to eq('t.alpha.task.dlx')
       expect(channel).to have_received(:exchange_declare_without_recording_topology)
         .with(dlx, 'fanout', durable: true, auto_delete: false)
-      expect(channel).to have_received(:queue_bind).with("#{dlx}.queue", dlx, routing_key: '#')
+      expect(channel).to have_received(bind_method).with("#{dlx}.queue", dlx, routing_key: '#')
+      expect(registry).to have_received(:record_queue_binding_with).with(owner, dlx, "#{dlx}.queue", '#', nil)
     end
 
     it 'provisions scoped task, results and events exchanges rather than an unused plural tasks exchange' do
       described_class.provision('alpha', channel: channel)
       %w[task results events].each do |name|
         expect(channel).to have_received(:topic).with("t.alpha.#{name}", durable: true, auto_delete: false)
-        expect(channel).to have_received(:queue_bind).with("t.alpha.#{name}.dlx.queue", "t.alpha.#{name}.dlx", routing_key: '#')
+        expect(channel).to have_received(bind_method).with("t.alpha.#{name}.dlx.queue", "t.alpha.#{name}.dlx", routing_key: '#')
       end
       expect(channel).not_to have_received(:topic).with('t.alpha.tasks', anything)
     end
@@ -57,7 +71,7 @@ RSpec.describe Legion::Transport::TenantProvisioner do
       Legion::Settings[:transport][:tenant_topology][:enabled] = true
       described_class.provision('default', channel: channel)
       expect(channel).to have_received(:topic).with('task', durable: true, auto_delete: false).twice
-      expect(channel).to have_received(:queue_bind).with('task.dlx.queue', 'task.dlx', routing_key: '#').twice
+      expect(channel).to have_received(bind_method).with('task.dlx.queue', 'task.dlx', routing_key: '#').twice
     end
 
     it 'does not close a caller-owned channel' do
