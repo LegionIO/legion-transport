@@ -44,7 +44,7 @@ module Legion
         return yield(self) if Legion::Transport::Connection.lite_mode? || passive? || options.values_at(:passive, :no_declare, :exclusive).any?
 
         Legion::Transport::Connection.with_binding_channel(session: session) do |owner|
-          declaration = owner.equal?(channel) ? self : self.class.new(channel: owner, tenant_id: tenant_id)
+          declaration = owner.equal?(channel) ? self : self.class.new(@queue_name_arg, @options.merge(channel: owner, tenant_id: tenant_id))
           unless declaration.channel.equal?(owner) && declaration.name == name && declaration.tenant_id == tenant_id
             raise IOError, 'subscription declaration ownership changed'
           end
@@ -57,6 +57,7 @@ module Legion
         name = exchange.respond_to?(:name) ? exchange.name : exchange
         scoped_name = Legion::Transport::TenantTopology.exchange_name(name, tenant_id: @tenant_id)
         result = super(scoped_name, options)
+        Legion::Transport::Connection::Recovery.retain_binding(channel: channel, source: scoped_name, destination: self.name, options: options)
         declaration = channel.exchanges[scoped_name] if channel.respond_to?(:exchanges)
         Legion::Transport::TenantMigration.register_binding(tenant_id: @tenant_id, name: @queue_name_arg,
                                                             exchange: declaration || exchange, options: options)
@@ -136,6 +137,7 @@ module Legion
                     Legion::Transport::Connection.session
                   end
         raise IOError, "Cannot provision required DLX #{dlx_name}: transport session is not open" unless session&.open?
+        return if dlx_recorded?(session: session, name: dlx_name)
 
         dlx_ch = session.create_channel
         declare_dlx(dlx_name, dlx_ch)
@@ -159,11 +161,11 @@ module Legion
         result = dlx_channel.queue_bind_without_recording_topology(name, dlx_name, routing_key: '#')
         raise IOError, 'dead-letter binding not confirmed' unless result
 
-        owner = Legion::Transport::Connection::Recovery.binding_channel(session: dlx_channel.connection)
+        owner = Legion::Transport::Connection::Recovery.binding_channel(session: dlx_channel.connection, reopen: false)
         registry = dlx_channel.connection.topology_registry
         registry.record_exchange_with(owner, dlx_name, 'fanout', true, false, nil)
         registry.record_queue_with(owner, name, false, true, false, false, arguments)
-        registry.record_queue_binding_with(owner, dlx_name, name, '#', nil)
+        Legion::Transport::Connection::Recovery.retain_binding(channel: owner, source: dlx_name, destination: name, options: { routing_key: '#' })
         result
       end
 
@@ -196,6 +198,18 @@ module Legion
       end
 
       private
+
+      def dlx_recorded?(session:, name:, **)
+        return false if Legion::Transport::Connection.lite_mode?
+
+        owner = session.instance_variable_get(:@legion_binding_channel)
+        registry = session.topology_registry
+        return false unless owner && registry.exchanges[name]&.channel.equal?(owner) && registry.queues["#{name}.queue"]&.channel.equal?(owner)
+
+        registry.queue_bindings.any? do |binding|
+          binding.channel.equal?(owner) && binding.source == name && binding.destination == "#{name}.queue" && binding.routing_key == '#'
+        end
+      end
 
       def credential_scoping_enabled?
         Legion::Settings.dig(:crypt, :vault, :dynamic_rmq_creds) == true

@@ -26,8 +26,8 @@ RSpec.describe Legion::Transport::Connection::Recovery, 'shared queue ownership'
   end
 
   it 'keeps one owner per session and reopens a retired owner without duplicating its registry entries' do
-    session = double('session', open?: true, next_channel_id: 8)
-    owner = double('owner', number: 3, connection: session)
+    session = double('session', open?: true, next_channel_id: 8, before_recovery_attempt_starts: nil, recovering_from_network_failure?: true)
+    owner = double('owner', number: 3, connection: session, open?: true)
     lock = Monitor.new
     channels = { 3 => owner }
     session.instance_variable_set(:@channel_mutex, lock)
@@ -41,10 +41,13 @@ RSpec.describe Legion::Transport::Connection::Recovery, 'shared queue ownership'
     expect(described_class.binding_channel(session: session)).to equal(owner)
     expect { described_class.binding_channel(session: session) }.to raise_error(IOError, /recovering/)
     channels.clear
+    allow(session).to receive(:recovering_from_network_failure?).and_return(false)
     expect(owner).to receive(:id=).with(8).ordered
     expect(owner).to receive(:reset_continuations).ordered
     expect(owner).to receive(:open).ordered
     expect(described_class.binding_channel(session: session)).to equal(owner)
+    allow(session).to receive(:open?).and_return(false)
+    expect(described_class.binding_channel(session: session, reopen: false)).to equal(owner)
   end
 
   it 'retains the retired declaration owner when a forced capture precedes reactivation' do
@@ -133,15 +136,17 @@ RSpec.describe Legion::Transport::Connection::Recovery, 'shared queue ownership'
     registry = double('registry')
     session = double('session', topology_registry: registry)
     transient = double('publisher', connection: session)
-    owner = double('owner', queues: { 'work' => work }, exchanges: { 'events' => source })
+    owner = double('owner', open?: true, queues: { 'work' => work }, exchanges: { 'events' => source })
     session.instance_variable_set(:@legion_binding_channel, owner)
     allow(registry).to receive_messages(queues: { 'work' => double(channel: transient) }, exchanges: { 'events' => double(channel: transient) })
-    expect(registry).to receive(:record_queue).once.with(work)
+    expect(registry).to receive(:record_queue).twice.with(work)
     expect(registry).to receive(:record_exchange).once.with(source)
 
     described_class.retain_declaration(channel: transient, queue: 'work')
     described_class.retain_declaration(channel: transient, exchange: 'events')
     described_class.retain_declaration(channel: transient, queue: 'other')
+    allow(owner).to receive(:open?).and_return(false)
+    described_class.retain_declaration(channel: transient, queue: 'work')
   end
 
   it 'records all successful dead-letter declarations on a channel that outlives provisioning' do
@@ -151,11 +156,12 @@ RSpec.describe Legion::Transport::Connection::Recovery, 'shared queue ownership'
     owner = double('topology channel')
     temporary = double('temporary channel', connection: session, exchange_declare_without_recording_topology: true,
                                             queue_declare_without_recording_topology: true)
-    allow(described_class).to receive(:binding_channel).with(session: session).and_return(owner)
+    allow(described_class).to receive(:binding_channel).with(session: session, reopen: false).and_return(owner)
     expect(temporary).to receive(:queue_bind_without_recording_topology).with('tenant.dlx.queue', 'tenant.dlx', routing_key: '#').and_return(true)
     expect(registry).to receive(:record_exchange_with).with(owner, 'tenant.dlx', 'fanout', true, false, nil)
     expect(registry).to receive(:record_queue_with).with(owner, 'tenant.dlx.queue', false, true, false, false, { 'x-queue-type' => 'classic' })
-    expect(registry).to receive(:record_queue_binding_with).with(owner, 'tenant.dlx', 'tenant.dlx.queue', '#', nil)
+    expect(described_class).to receive(:retain_binding).with(channel: owner, source: 'tenant.dlx', destination: 'tenant.dlx.queue',
+                                                             options: { routing_key: '#' })
     expect(Legion::Transport::Queue.allocate.declare_dlx('tenant.dlx', temporary)).to be(true)
   end
 

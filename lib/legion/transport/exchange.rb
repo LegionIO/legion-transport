@@ -57,7 +57,10 @@ module Legion
 
       def bind(source, options = {})
         name = source.respond_to?(:name) ? source.name : source
-        super(Legion::Transport::TenantTopology.exchange_name(name, tenant_id: @tenant_id), options)
+        scoped_name = Legion::Transport::TenantTopology.exchange_name(name, tenant_id: @tenant_id)
+        result = super(scoped_name, options)
+        Legion::Transport::Connection::Recovery.retain_binding(channel: channel, source: scoped_name, destination: self.name, options: options, exchange: true)
+        result
       end
 
       def unbind(source, options = {})

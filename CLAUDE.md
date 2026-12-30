@@ -31,7 +31,7 @@ Legion::Transport
 
 **Thread-Safe Connections** — `Concurrent::AtomicReference` wraps the AMQP session (one per process). `Concurrent::ThreadLocalVar` provides per-thread channels. Auto-recovery on blocked/unblocked/recovery events.
 
-**Auto-Recreate on Mismatch** — Exchange and Queue classes catch `PreconditionFailed` (parameter mismatch with existing declarations) and delete + recreate once before raising.
+**Preserve on Mismatch** — Exchange and Queue classes surface `PreconditionFailed` without deleting the existing resource or its messages. Reconcile broker options explicitly.
 
 **Options Merging** — `Common#options_builder` deep-merges default -> class -> instance options for Exchange and Queue constructors.
 
@@ -44,7 +44,7 @@ Legion::Transport
 | `transport.connection.user` | `guest` | RabbitMQ user |
 | `transport.connection.password` | `guest` | RabbitMQ password |
 | `transport.connection.vhost` | `/` | RabbitMQ vhost |
-| `transport.prefetch` | `2` | Consumer prefetch count |
+| `transport.prefetch` | `1` | Transport channel prefetch; actors may override it |
 | `transport.messages.encrypt` | `false` | Enable message encryption |
 | `transport.messages.ttl` | `nil` | Message TTL |
 | `transport.messages.persistent` | `true` | Persistent messages |

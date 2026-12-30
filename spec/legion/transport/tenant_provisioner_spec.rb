@@ -32,7 +32,8 @@ RSpec.describe Legion::Transport::TenantProvisioner do
       session = double('session', topology_registry: registry)
       allow(channel).to receive(:connection).and_return(session)
       allow(channel).to receive(:queue_bind_without_recording_topology).and_return(true)
-      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session).and_return(owner)
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session, reopen: false).and_return(owner)
+      allow(Legion::Transport::Connection::Recovery).to receive(:retain_binding)
     end
 
     it 'provisions the same exchange and DLX used by built-in task producers and consumers', :rabbitmq do
@@ -53,7 +54,8 @@ RSpec.describe Legion::Transport::TenantProvisioner do
       expect(channel).to have_received(:exchange_declare_without_recording_topology)
         .with(dlx, 'fanout', durable: true, auto_delete: false)
       expect(channel).to have_received(bind_method).with("#{dlx}.queue", dlx, routing_key: '#')
-      expect(registry).to have_received(:record_queue_binding_with).with(owner, dlx, "#{dlx}.queue", '#', nil)
+      expect(Legion::Transport::Connection::Recovery).to have_received(:retain_binding)
+        .with(channel: owner, source: dlx, destination: "#{dlx}.queue", options: { routing_key: '#' })
     end
 
     it 'provisions scoped task, results and events exchanges rather than an unused plural tasks exchange' do

@@ -280,7 +280,8 @@ RSpec.describe Legion::Transport::TenantTopology do
       allow(dlx_channel).to receive(:connection).and_return(session)
       registry = double('registry', record_exchange_with: nil, record_queue_with: nil, record_queue_binding_with: nil)
       allow(session).to receive(:topology_registry).and_return(registry)
-      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session).and_return(double('owner'))
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: session, reopen: false).and_return(double('owner'))
+      allow(Legion::Transport::Connection::Recovery).to receive(:retain_binding)
       allow(channel).to receive(:queue_declare) { |name, _options| Struct.new(:queue).new(name) }
       allow(Legion::Transport::Connection).to receive(:channel).and_return(channel)
       Legion::Transport::Exchange.clear_cache

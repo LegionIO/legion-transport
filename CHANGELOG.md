@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.4.35] - 2026-12-30
+
+### Fixed
+- Recover a retired declaration owner before native topology replay, release failed reopen registrations, and retain confirmed queue and exchange bindings on their receiving owner.
+- Preserve queue names and declaration options when retaining ownership; reuse complete session-owned dead-letter declarations and record successful provisioning while native recovery is in progress.
+- Restore coverage for persistent-message and prefetch defaults, and distinguish Transport defaults from consumer overrides in documentation.
+
+### Changed
+- Require Bunny >= 3.5 for the session topology registry and declaration APIs used by recovery and dead-letter provisioning.
+
 ## [1.4.34] - 2026-12-30
 
 ### Fixed
@@ -14,7 +24,7 @@
 - Serialize shared declarations using the channel's existing synchronization and preserve publisher isolation.
 
 ### Changed
-- Remove execution attempt IDs and ownership tokens from canonical task metadata. Task persistence uses one ordinary model action per message with prefetch one, without an execution outbox.
+- Remove execution attempt IDs and ownership tokens from canonical task metadata. Task persistence uses one ordinary model action per message, without an execution outbox.
 - Default connection and channel-pool prefetch to one while preserving explicit configuration overrides.
 
 ## [1.4.32] - 2026-10-30

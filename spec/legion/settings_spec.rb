@@ -124,6 +124,12 @@ RSpec.describe Legion::Transport::Settings, 'durability and backpressure default
     expect(defaults[:prefetch]).to eq(0)
   end
 
+  it 'defaults to persistent messages and prefetch one without overrides' do
+    defaults = described_class.default
+    expect(defaults[:messages][:persistent]).to be(true)
+    expect(defaults[:prefetch]).to eq(1)
+  end
+
   it 'does not replace explicit user settings when merging transport defaults' do
     original = Legion::Settings[:transport]
     Legion::Settings.loader.settings[:transport] = original.merge(

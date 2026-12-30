@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'legion/logging/helper'
 
 module Legion
   module Transport
@@ -9,27 +10,88 @@ module Legion
       # Keep the original channels: actors retain queues, consumers and channel references.
       # Capture before teardown; restore only after the old transport and workers stop.
       class Recovery
+        include Legion::Logging::Helper
+
         # Use the same per-session monitor Bunny uses to register channels.
         # A registry binding compares its endpoints and key, never its channel.
         # Reopen a retired declaration owner so existing records still point at it.
-        def self.binding_channel(session:, **)
+        def self.binding_channel(session:, reopen: true, **)
+          owner = session&.instance_variable_get(:@legion_binding_channel)
+          return owner if owner && !reopen
+
           raise IOError, 'subscription session unavailable' unless session&.open?
 
           session.instance_variable_get(:@channel_mutex).synchronize do
             owner = session.instance_variable_get(:@legion_binding_channel)
-            return session.instance_variable_set(:@legion_binding_channel, session.create_channel) unless owner
+            unless owner
+              owner = session.instance_variable_set(:@legion_binding_channel, session.create_channel)
+              install_owner_recovery(session: session)
+            end
             return owner if owner.open?
 
             channels = session.instance_variable_get(:@channels)
-            raise IOError, 'subscription channel recovering' if channels[owner.number].equal?(owner)
+            raise IOError, 'subscription channel recovering' if session.recovering_from_network_failure?
+
+            channels.delete(owner.number) if channels[owner.number].equal?(owner)
 
             number = session.next_channel_id
             raise IOError, 'subscription channel limit exhausted' if number.negative?
 
             owner.id = number
             owner.send(:reset_continuations)
-            owner.open
+            begin
+              owner.open
+            rescue StandardError
+              # Channel.Open may have reached the broker. Retire the registration
+              # but reserve its number until this session is replaced.
+              channels.delete(owner.number) if channels[owner.number].equal?(owner)
+              raise
+            end
             owner
+          end
+        end
+
+        def self.install_owner_recovery(session:, **)
+          return if session.instance_variable_get(:@legion_binding_recovery_hook)
+
+          previous = session.instance_variable_get(:@recovery_attempt_started)
+          hook = proc do
+            previous&.call
+            retain_owner(session: session)
+          end
+          session.before_recovery_attempt_starts(&hook)
+          session.instance_variable_set(:@legion_binding_recovery_hook, hook)
+        end
+
+        # Bunny only reopens registered channels. A server error unregisters the
+        # owner, but its successful declarations still need native recovery.
+        def self.retain_owner(session:, **)
+          session.instance_variable_get(:@channel_mutex).synchronize do
+            owner = session.instance_variable_get(:@legion_binding_channel)
+            return unless owner
+            return if session.instance_variable_get(:@channels)[owner.number].equal?(owner)
+
+            number = session.next_channel_id
+            raise IOError, 'subscription channel limit exhausted' if number.negative?
+
+            owner.id = number
+            session.register_channel(owner)
+          end
+        end
+
+        def self.retain_binding(channel:, source:, destination:, options:, exchange: false, **)
+          session = channel.connection
+          return unless session.instance_variable_get(:@legion_binding_channel).equal?(channel)
+
+          registry = session.topology_registry
+          registry.instance_variable_get(:@binding_mutex).synchronize do
+            bindings = exchange ? registry.exchange_bindings : registry.queue_bindings
+            key = options[:routing_key] || options[:key]
+            bindings.delete_if do |binding|
+              binding.source == source && binding.destination == destination && binding.routing_key == key && binding.arguments == options[:arguments]
+            end
+            method = exchange ? :record_exchange_binding_with : :record_queue_binding_with
+            registry.public_send(method, channel, source, destination, key, options[:arguments])
           end
         end
 
@@ -42,6 +104,8 @@ module Legion
           return unless session.respond_to?(:topology_registry)
 
           owner = session.instance_variable_get(:@legion_binding_channel)
+          # A closed owner is still retained by the native recovery hook. Do not
+          # leave a confirmed redeclaration attached to a disposable publisher.
           return unless owner && !owner.equal?(channel)
 
           registry = session.topology_registry
@@ -243,6 +307,7 @@ module Legion
           channel.recover_confirm_mode
           channel.recover_tx_mode
           session.instance_variable_set(:@legion_binding_channel, channel) if declaration_owner
+          self.class.install_owner_recovery(session: session) if declaration_owner
         end
 
         def restore_topology(active:, **)

@@ -21,7 +21,8 @@ RSpec.describe 'Required queue DLX declarations' do
       allow(mock_session).to receive(:topology_registry).and_return(registry)
       allow(mock_channel).to receive(:connection).and_return(mock_session)
       allow(mock_channel).to receive(:queue_bind_without_recording_topology).and_return(true)
-      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: mock_session).and_return(double('owner'))
+      allow(Legion::Transport::Connection::Recovery).to receive(:binding_channel).with(session: mock_session, reopen: false).and_return(double('owner'))
+      allow(Legion::Transport::Connection::Recovery).to receive(:retain_binding)
     end
   end
 
