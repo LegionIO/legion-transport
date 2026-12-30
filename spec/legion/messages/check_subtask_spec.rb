@@ -32,8 +32,10 @@ RSpec.describe Legion::Transport::Messages::CheckSubtask do
   end
 
   it 'sets @valid to true on validate' do
-    instance = described_class.allocate
+    instance = described_class.new(attempt_id: 'attempt-1', execution_token: 'token-1', encrypt: false)
     instance.validate
     expect(instance.instance_variable_get(:@valid)).to eq true
+    expect(instance.headers).to include(attempt_id: 'attempt-1', execution_token: 'token-1', task_protocol_version: 1)
+    expect(Legion::JSON.load(instance.encode_message)).to include(attempt_id: 'attempt-1', execution_token: 'token-1')
   end
 end
