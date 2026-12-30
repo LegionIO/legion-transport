@@ -27,8 +27,8 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
     end
   end
 
-  def recovery_session
-    Bunny.new(ENV.fetch('RABBITMQ_URL', 'amqp://guest:guest@127.0.0.1:5672'), automatically_recover: false).start.tap do |session|
+  def recovery_session(**)
+    Bunny.new(ENV.fetch('RABBITMQ_URL', 'amqp://guest:guest@127.0.0.1:5672'), automatically_recover: false, **).start.tap do |session|
       @sessions << session
     end
   end
@@ -41,7 +41,7 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
 
   def disconnect_recovery_session(session:, stop_workers: true)
     channels = session.instance_variable_get(:@channels).values.dup
-    session.close if session.open?
+    session.close
     return unless stop_workers
 
     channels.each do |channel|
@@ -53,7 +53,7 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
 
   def recovery_consumer(queue:, label: 'active', tag: SecureRandom.uuid)
     consumer = Bunny::Consumer.new(queue.channel, queue, tag, false, false, 'x-priority' => 3)
-    consumer.on_delivery { |info, _properties, payload| @deliveries << [label, info, payload] }
+    consumer.on_delivery { |info, properties, payload| @deliveries << [label, info, payload, properties] }
     queue.subscribe_with(consumer)
   end
 
@@ -64,6 +64,81 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
   def await_recovery_condition
     Timeout.timeout(5) do
       sleep 0.01 until yield
+    end
+  end
+
+  %i[normal rejected_declaration reopen_timeout].each do |fault|
+    it "recovers receiver and DLX delivery after socket loss and deleted topology with #{fault}" do
+      session = recovery_session(automatically_recover: true, network_recovery_interval: 0.05)
+      owner = described_class.binding_channel(session: session)
+      source = Legion::Transport::Exchange.new(recovery_name(kind: :exchange), channel: owner, type: 'direct')
+      worker = session.create_channel
+      destination = Legion::Transport::Exchange.new(recovery_name(kind: :exchange), channel: worker, type: 'direct')
+      destination.bind(source, routing_key: 'work')
+      dlx = recovery_name(kind: :exchange)
+      @queues << "#{dlx}.queue"
+      queue = Legion::Transport::Queue.new(recovery_name(kind: :queue), channel:   worker,
+                                                                        arguments: { 'x-queue-type' => 'classic', 'x-max-length' => 5,
+                                                                                       'x-dead-letter-exchange' => dlx })
+      queue.bind(destination, routing_key: 'work')
+      worker.close
+      receiver = session.create_channel
+      publisher = fault == :rejected_declaration ? session.create_channel : nil
+      expect(session).not_to receive(:create_channel)
+      queue.with_binding_queue(session: session) do |declaration|
+        target = Legion::Transport::Exchange.new(destination.name, channel: declaration.channel, type: 'direct')
+        target.bind(source, routing_key: 'work')
+        declaration.bind(target, routing_key: 'work')
+      end
+      queue.instance_variable_set(:@channel, receiver)
+      queue.channel.register_queue(queue)
+      recovery_consumer(queue: queue)
+
+      if fault == :rejected_declaration
+        expect { Legion::Transport::Exchange.new(source.name, channel: owner, type: 'fanout') }.to raise_error(Bunny::PreconditionFailed)
+        Legion::Transport::Exchange.new(source.name, channel: publisher, type: 'direct')
+        Legion::Transport::Queue.new(queue.name, queue.options.merge(channel: publisher))
+        publisher.close
+        expect(session.topology_registry.exchanges[source.name].channel).to equal(owner)
+        expect(session.topology_registry.queues[queue.name].channel).to equal(owner)
+      elsif fault == :reopen_timeout
+        owner.close
+        failed = false
+        allow(session).to receive(:open_channel).and_wrap_original do |original, channel|
+          result = original.call(channel)
+          unless failed
+            failed = true
+            raise Bunny::ClientTimeout, 'injected lost Channel.OpenOk'
+          end
+          result
+        end
+        expect { described_class.binding_channel(session: session) }.to raise_error(Bunny::ClientTimeout)
+        expect(session.instance_variable_get(:@channels).values).not_to include(owner)
+        expect(described_class.binding_channel(session: session)).to equal(owner)
+      end
+
+      inspector = @original.create_channel
+      retained_hook = session.instance_variable_get(:@recovery_attempt_started)
+      session.before_recovery_attempt_starts do
+        @queues.each { |name| inspector.queue_delete(name) }
+        @exchanges.reverse_each { |name| inspector.exchange_delete(name) }
+        retained_hook.call
+      end
+      recovered = Queue.new
+      session.after_recovery_completed { recovered << true }
+      transport = session.transport
+      transport.socket.shutdown
+      transport.close
+      Timeout.timeout(10) { recovered.pop }
+      metadata = { task_id: 12, attempt_id: 'attempt-1', execution_token: 'token-1' }
+      source.publish('after recovery', routing_key: 'work', headers: metadata)
+      _, info, payload, properties = next_recovery_delivery
+      expect(payload).to eq('after recovery')
+      expect(properties.headers.transform_keys(&:to_sym)).to include(metadata)
+      queue.channel.reject(info.delivery_tag, false)
+      dead_letters = inspector.queue("#{dlx}.queue", passive: true)
+      await_recovery_condition { dead_letters.message_count == 1 }
+      expect(dead_letters.pop.last).to eq('after recovery')
     end
   end
 

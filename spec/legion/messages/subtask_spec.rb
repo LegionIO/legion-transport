@@ -7,8 +7,10 @@ RSpec.describe Legion::Transport::Messages::SubTask do
   describe '#routing_key' do
     it 'returns conditioner routing key when conditions string is present' do
       instance = described_class.allocate
-      instance.instance_variable_set(:@options, { conditions: '{"foo":"bar"}' })
+      instance.instance_variable_set(:@options, { conditions: '{"foo":"bar"}', attempt_id: 'attempt-1', execution_token: 'token-1', encrypt: false })
       expect(instance.routing_key).to eq 'task.subtask.conditioner'
+      expect(Legion::JSON.load(instance.encode_message)).to include(attempt_id: 'attempt-1', execution_token: 'token-1')
+      expect(instance.headers).to include(attempt_id: 'attempt-1', execution_token: 'token-1', task_protocol_version: 1)
     end
 
     it 'returns transform routing key when transformation string is present' do

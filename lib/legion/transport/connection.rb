@@ -109,6 +109,19 @@ module Legion
           @session.value
         end
 
+        # A temporary build already has a separate channel per worker. Direct
+        # builds and live subscribers share the session's declaration channel.
+        def with_binding_channel(session: self.session, building: false, **)
+          return yield if lite_mode? || (building && Thread.current[:legion_build_session])
+
+          owner = Recovery.binding_channel(session: session)
+          owner.synchronize do
+            raise IOError, 'subscription channel unavailable' unless owner.connection.equal?(session) && owner.open? && session.open?
+
+            Legion::Transport::Exchange.instance_cache.bind({}) { yield owner }
+          end
+        end
+
         def channel_thread
           channel
         end

@@ -7,8 +7,9 @@ RSpec.describe Legion::Transport::Messages::Task do
   describe '#routing_key' do
     it 'returns the explicit routing_key option when present' do
       instance = described_class.allocate
-      instance.instance_variable_set(:@options, { routing_key: 'custom.key', function: 'fn' })
+      instance.instance_variable_set(:@options, { routing_key: 'custom.key', function: 'fn', attempt_id: 'attempt-1', execution_token: 'token-1' })
       expect(instance.routing_key).to eq 'custom.key'
+      expect(instance.headers).to include(attempt_id: 'attempt-1', execution_token: 'token-1', task_protocol_version: 1)
     end
 
     it 'returns conditioner routing key when conditions string is present' do

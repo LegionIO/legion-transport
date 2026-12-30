@@ -2,10 +2,36 @@
 
 ## [Unreleased]
 
+## [1.4.35] - 2026-12-30
+
+### Fixed
+- Recover a retired declaration owner before native topology replay, release failed reopen registrations, and retain confirmed queue and exchange bindings on their receiving owner.
+- Preserve queue names and declaration options when retaining ownership; reuse complete session-owned dead-letter declarations and record successful provisioning while native recovery is in progress.
+- Restore coverage for persistent-message and prefetch defaults, and distinguish Transport defaults from consumer overrides in documentation.
+- Exercise recovery with a portable socket shutdown and explicit session cleanup in the native broker examples.
+
+### Changed
+- Require Bunny >= 3.5 for the session topology registry and declaration APIs used by recovery and dead-letter provisioning.
+
+## [1.4.34] - 2026-12-30
+
+### Fixed
+- Preserve native execution tokens and attempt IDs in task bodies and headers, keeping them out of Dynamic's inferred business arguments. Retain task protocol version 1 and existing destinations.
+
+## [1.4.33] - 2026-12-24
+
+### Fixed
+- Keep queue, exchange and dead-letter registrations on the receiving session through worker cleanup, consumer cancellation and automatic or forced recovery.
+- Serialize shared declarations using the channel's existing synchronization and preserve publisher isolation.
+
+### Changed
+- Remove execution attempt IDs and ownership tokens from canonical task metadata. Task persistence uses one ordinary model action per message, without an execution outbox.
+- Default connection and channel-pool prefetch to one while preserving explicit configuration overrides.
+
 ## [1.4.32] - 2026-10-30
 
 ### Added
-- Add strict `Message#publish!` and raw `Publisher.publish!` APIs backed by Transport-owned local `transport.task_publication` policy; return explicit accepted results or raise `PublishRejected` exposing the original result. Keep legacy non-task publication behavior unchanged and disable duplicate spooling for task outbox handoffs by default.
+- Add strict `Message#publish!` and raw `Publisher.publish!` APIs backed by Transport-owned local `transport.task_publication` policy; return explicit accepted results or raise `PublishRejected` exposing the original result. Keep legacy non-task publication behavior unchanged and disable secondary spooling for strict task publication by default.
 - Preserve canonical task lineage, policy identity, typed engine/schema context, attempts, deadlines and schedule metadata across task subclasses and raw-byte retries.
 - Own the immutable task wire contract in `Legion::Transport::Task::Protocol`, with status/route lookup and terminal recognition helpers independent of runtime settings, Data and Core. Nest task protocol and envelope implementations under `lib/legion/transport/task/`.
 

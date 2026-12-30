@@ -112,7 +112,7 @@ begin
   # result[:accepted] == true and result[:status] == :accepted
 rescue Legion::Transport::PublishRejected => error
   # error.result has the original :status, :accepted, destination and error details.
-  # Keep/release the outbox intent for retry; do not acknowledge it as delivered.
+  # Let the consumer's existing failure handling retry; do not acknowledge failed work.
 end
 ```
 
@@ -120,7 +120,7 @@ end
 
 The raw `Publisher.publish!` API is for subscription retries: pass the original bytes and full AMQP envelope, including content encoding, IV, message/correlation IDs, and retry headers. It never re-encodes, re-encrypts or spools the payload. The message API continues using the existing Publisher/Spool implementation. Both message publication APIs preserve task encryption IVs; legacy `publish` retains its existing return convention.
 
-Task, SubTask, Dynamic, CheckSubtask and TaskUpdate preserve canonical task metadata in both the JSON body and AMQP headers: lineage, identity/tenant/worker policy, engine/schema/options, execution attempts/tokens, depth/deadline, schedule/occurrence and definition version. Explicit business arguments stay under `args`, separate from orchestration values such as `results`, `function_args`, `conditions` and `transformation`. Dynamic retains its legacy flat-argument fallback; supply `args:` to prevent that fallback from passing orchestration values to the runner. Headers include the fixed `task_protocol_version` (`1`). An empty or missing task routing key is rejected rather than silently sent to the empty route.
+Task, SubTask, Dynamic, CheckSubtask and TaskUpdate preserve canonical task metadata in both the JSON body and AMQP headers: lineage, native execution tokens and attempt IDs, identity/tenant/worker policy, engine/schema/options, depth/deadline, schedule/occurrence and definition version. Explicit business arguments stay under `args`, separate from orchestration values such as `results`, `function_args`, `conditions` and `transformation`. Dynamic retains its legacy flat-argument fallback while excluding canonical task metadata; supply `args:` to prevent that fallback from passing orchestration values to the runner. Headers include the fixed `task_protocol_version` (`1`). An empty or missing task routing key is rejected rather than silently sent to the empty route.
 
 `require 'legion/transport/task/protocol'` exposes the immutable wire contract `Legion::Transport::Task::Protocol`: `STATUSES`, `TERMINAL_STATUSES`, `LEGACY_TERMINAL_STATUSES`, `ROUTES`, `MESSAGE_TYPES`, `VERSION` and `METADATA_FIELDS`. Include or extend its `Helper` for `task_status(name:)`, `task_route(name:)` and `task_terminal_status?(status:)`. Status/route lookup rejects unknown names; terminal recognition includes legacy terminal spellings. Shared task-envelope behavior lives in `legion/transport/task/envelope` under `Legion::Transport::Task::Envelope`.
 
@@ -134,7 +134,7 @@ With `LEGION_MODE=lite`, strict publication accepts only a matching declared que
 
 Manual consumers must acknowledge successful work. `queue.acknowledge(tag)` removes an outstanding delivery; `queue.reject(tag, requeue: true)` retains the original bytes/properties and marks redelivery. Cancellation and channel closure return unacknowledged work to surviving session-owned queues and resume already-subscribed consumers without waiting for another publication. Session shutdown closes its consumers before handing shared work to surviving sessions. `requeue: false` discards it. A synchronous rejection is left pending until subsequent queue activity or a replacement subscription, avoiding a tight retry loop. Callback failures propagate and retain pending work; a failing initial backlog subscription is cancelled so replacement consumers can recover it. Direct `Local.subscribe` retains its automatic-acknowledgement API.
 
-Use the Data task/outbox APIs in the hosting application when crash-durable intent is required. Transport does not depend on Data and does not claim lite publication provides that durability.
+Task persistence belongs to the hosting application and its consumers. Transport defaults its channels to prefetch one; subscription actors can override that value. Each persistence message performs one ordinary model insert or update before acknowledgment. Transport does not depend on Data; lite publication does not provide crash durability.
 
 ### Spooling and automatic replay
 
@@ -231,6 +231,7 @@ Supported server keys: `host:` (string), `hosts:` (array), `server:` (string), `
 - Pool checkout uses one monotonic deadline for waiting and connection creation. Shutdown wakes blocked callers with `Legion::Transport::PoolClosed`; a late factory result is closed instead of returning to the pool.
 - `Connection.shutdown` shares a five-second teardown deadline across owned sessions, closes their sockets, and stops consumer workers. Channel or session creation racing with shutdown cannot install stale resources.
 - `Connection.force_reconnect` permits one active reconnect. It restores existing consumer/channel/queue objects, declarations, bindings, and QoS before running `on_force_reconnect` callbacks. Cancelled consumers remain cancelled, and repeated reconnects reuse publisher channels.
+- Receiver declarations retain their queue options and one session-owned recovery channel. A rejected declaration cannot remove that owner from the next native recovery; failed local reopens release their registration for a later retry. Confirmed queue and exchange bindings replace equal records from retired worker channels. Complete dead-letter topology is reused within its session and remains recorded while the owner is recovering.
 - Restoration failures return `false`, close the failed replacement, and retain the subscription snapshot for a later reconnect attempt. Restoration refuses to rebind channels while old consumer workers remain alive.
 - Recovery snapshots have their own five-second deadline. If an old Bunny channel/consumer lock is stuck, reconnect returns `false` without detaching the old session; release the lock and retry.
 - Shutdown invalidates the entire in-flight reconnect generation. A cancelled snapshot, replacement attempt, or cleanup cannot reopen transport, tear down a newer session, or clear a newer reconnect owner's guard.
@@ -296,7 +297,7 @@ Configuration is managed through `legion-settings` with environment variable ove
 | User | `transport.connection.user` | `guest` |
 | Password | `transport.connection.password` | `guest` |
 | VHost | `transport.connection.vhost` | `/` |
-| Prefetch | `transport.prefetch` | `2` |
+| Prefetch | `transport.prefetch` | `1` |
 | Encrypt | `transport.messages.encrypt` | `false` |
 | TTL | `transport.messages.ttl` | `nil` |
 | Persistent | `transport.messages.persistent` | `true` |
@@ -316,7 +317,7 @@ Configuration is managed through `legion-settings` with environment variable ove
     "priority": 0,
     "persistent": true
   },
-  "prefetch": 2,
+  "prefetch": 1,
   "exchanges": {
     "type": "topic",
     "arguments": {},
@@ -397,7 +398,7 @@ Vault-issued PEM files remain owned by their Bunny session through native recove
 
 | Gem | Version | Purpose |
 |-----|---------|---------|
-| `bunny` | >= 2.23 | AMQP 0.9.1 client |
+| `bunny` | >= 3.5 | AMQP 0.9.1 client with session topology recovery |
 | `concurrent-ruby` | >= 1.2 | Thread-safe data structures |
 | `legion-json` | any | JSON serialization |
 | `legion-settings` | any | Configuration management |
