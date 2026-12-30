@@ -41,7 +41,7 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
 
   def disconnect_recovery_session(session:, stop_workers: true)
     channels = session.instance_variable_get(:@channels).values.dup
-    session.close if session.open?
+    session.close
     return unless stop_workers
 
     channels.each do |channel|
@@ -83,7 +83,7 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
       queue.bind(destination, routing_key: 'work')
       worker.close
       receiver = session.create_channel
-      publisher = session.create_channel if fault == :rejected_declaration
+      publisher = fault == :rejected_declaration ? session.create_channel : nil
       expect(session).not_to receive(:create_channel)
       queue.with_binding_queue(session: session) do |declaration|
         target = Legion::Transport::Exchange.new(destination.name, channel: declaration.channel, type: 'direct')
@@ -126,7 +126,9 @@ RSpec.describe Legion::Transport::Connection::Recovery, rabbitmq: true do
       end
       recovered = Queue.new
       session.after_recovery_completed { recovered << true }
-      session.transport.close
+      transport = session.transport
+      transport.socket.shutdown
+      transport.close
       Timeout.timeout(10) { recovered.pop }
       metadata = { task_id: 12, attempt_id: 'attempt-1', execution_token: 'token-1' }
       source.publish('after recovery', routing_key: 'work', headers: metadata)

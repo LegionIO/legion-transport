@@ -8,6 +8,7 @@
 - Recover a retired declaration owner before native topology replay, release failed reopen registrations, and retain confirmed queue and exchange bindings on their receiving owner.
 - Preserve queue names and declaration options when retaining ownership; reuse complete session-owned dead-letter declarations and record successful provisioning while native recovery is in progress.
 - Restore coverage for persistent-message and prefetch defaults, and distinguish Transport defaults from consumer overrides in documentation.
+- Exercise recovery with a portable socket shutdown and explicit session cleanup in the native broker examples.
 
 ### Changed
 - Require Bunny >= 3.5 for the session topology registry and declaration APIs used by recovery and dead-letter provisioning.
